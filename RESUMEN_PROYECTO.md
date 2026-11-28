@@ -3,6 +3,21 @@
 > Documento de orientación para el equipo. Explica qué es el proyecto, cómo está armado,
 > cómo fluye una receta de principio a fin y cómo levantarlo.
 
+**Índice**
+
+1. [¿Qué es RecetaYA?](#1-qué-es-recetaya)
+2. [Stack tecnológico](#2-stack-tecnológico)
+3. [Arquitectura: los 5 servicios y el API Gateway](#3-arquitectura-los-5-servicios-y-el-api-gateway)
+4. [Roles y permisos](#4-roles-y-permisos)
+5. [Estados de una receta](#5-estados-de-una-receta)
+6. [Diagrama de flujo del proceso principal](#6-diagrama-de-flujo-del-proceso-principal)
+7. [APIs principales](#7-apis-principales)
+8. [Cómo levantar el proyecto](#8-cómo-levantar-el-proyecto)
+9. [Comandos Maven](#9-comandos-maven)
+10. [Ramas de Git](#10-ramas-de-git)
+11. [Convenciones de código](#11-convenciones-de-código)
+12. [Estado actual y pendientes](#12-estado-actual-y-pendientes)
+
 ---
 
 ## 1. ¿Qué es RecetaYA?
@@ -13,6 +28,9 @@
 - Un **médico** registre una receta con los medicamentos y cantidades que receta.
 - El sistema **reserve automáticamente el stock** en la sucursal indicada (o detecte falta de stock).
 - Un **farmacéutico** vea las recetas con stock reservado y **dispense** los medicamentos.
+
+El usuario trabaja contra una **interfaz web** (`frontend/`, servida con Live Server en
+`http://localhost:5501`), que habla con la API a través del **API Gateway** (`:8080`).
 
 El objetivo principal es **digitalizar y desacoplar** el proceso de recetar → reservar stock → dispensar,
 para que cada parte del sistema evolucione de forma independiente.
@@ -36,13 +54,14 @@ para que cada parte del sistema evolucione de forma independiente.
 | Build | Maven (wrapper `mvnw`) |
 | Mapeo | Lombok |
 | Salud / monitoreo | Spring Boot Actuator (`GET /actuator/health`) + `healthcheck` en Docker Compose |
+| Pruebas | JUnit 5 + Mockito (**35 tests unitarios** en 5 servicios) + CI en GitHub Actions |
 | CI | GitHub Actions (`.github/workflows/ci.yml`): tests por servicio + validación del compose |
 | Frontend | HTML + CSS + JavaScript puro (sin frameworks ni build) en `frontend/`, servido con Live Server (`:5501`) |
 | CORS | Resuelto en `api-gateway` (`CorsConfig`): orígenes permitidos desde `FRONTEND_ORIGINS` |
 
 ---
 
-## 3. Arquitectura: los 5 servicios + API Gateway
+## 3. Arquitectura: los 5 servicios y el API Gateway
 
 ```                       ┌─────────────────────┐
                           │    auth-service     │  :8081
@@ -75,6 +94,10 @@ para que cada parte del sistema evolucione de forma independiente.
    │  /api/<servicio>/**     │     para los clientes
    └─────────────────────────┘
 ```
+
+**Clientes**: el frontend web (`frontend/`, Live Server `:5501`) es el único
+cliente pensado para una persona; el resto de los accesos (curl, pruebas y los
+otros servicios entre sí) pasan por el gateway o por los puertos internos.
 
 ### Tabla de servicios
 
@@ -252,13 +275,6 @@ preflight `OPTIONS` **no llega a los microservicios** (lo responde el gateway),
 por eso se configura aquí y no en cada servicio. Los orígenes salen de
 `FRONTEND_ORIGINS` (por defecto `http://localhost:5501` y `http://127.0.0.1:5501`).
 
-| Frontend | Qué hay |
-|---|---|
-| `frontend/index.html` | Login y registro (con selector de rol; pide email obligatorio si el rol es médico) |
-| `frontend/medico.html` | Crear recetas (una o varias), listarlas con filtro por estado, editar y eliminar |
-| `frontend/farmaceutico.html` | Recetas reservadas (con botón **Dispensar**) y todas las recetas en solo lectura |
-| `frontend/inventario.html` | Carga, edición y eliminación de stock por medicamento y sucursal |
-
 ### auth-service — `:8081`
 
 | Método | Ruta | Descripción |
@@ -327,7 +343,7 @@ servicio, no a través del gateway):
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| GET | `/actuator/health` | Estado real del servicio: devuelve `{"status":"UP"}` solo si la app **y** su base de datos responden |
+| GET | `/actuator/health` | Estado real del servicio: responde `status: UP` solo si la app **y** su base de datos responden (el cuerpo incluye también los grupos `liveness`/`readiness`) |
 | GET | `/actuator/info` | Información básica de la aplicación |
 
 ---
@@ -363,9 +379,10 @@ Luego edita `.env` y rellena tus valores reales:
 LOCALSTACK_AUTH_TOKEN=tu_token_aqui
 POSTGRES_USER=recetaya
 POSTGRES_PASSWORD=tu_password_aqui
-JWT_SECRET=tu_secreto_largo_y_aleatorio_aqui
+JWT_SECRET=tu_secreto_largo_y_aleatorio_aqui      # mínimo 32 caracteres (HMAC SHA-256)
 INTERNAL_API_KEY=clave_interna_para_endpoints_de_servicio
 SEED_PASSWORD=contrasena_de_los_usuarios_de_prueba
+FRONTEND_ORIGINS=http://localhost:5501,http://127.0.0.1:5501   # orígenes CORS del frontend
 ```
 
 > Este archivo está en `.gitignore` — cada persona que clone el proyecto
@@ -407,7 +424,7 @@ unless-stopped`). Para ver el estado:
 
 ```bash
 docker compose ps                        # las 12 filas deben quedar "healthy"
-curl http://localhost:8081/actuator/health   # {"status":"UP"}
+curl http://localhost:8081/actuator/health   # status: UP
 ```
 
 Para correr un servicio en local (fuera de Docker):
@@ -434,6 +451,21 @@ Server** de VS Code:
 
 El frontend guarda el JWT en `localStorage` y manda a cada usuario a la
 pantalla de su rol; si la sesión expira (401), vuelve solo al login.
+
+**Pantallas:**
+
+| Pantalla | Rol | Qué se puede hacer |
+|---|---|---|
+| `frontend/index.html` | cualquiera | Login y registro (con selector de rol; pide email obligatorio si el rol es médico, porque por ahí llegan las notificaciones) |
+| `frontend/medico.html` | MEDICO | Crear recetas (uno o varios medicamentos), listarlas con filtro por estado, editarlas y eliminarlas |
+| `frontend/farmaceutico.html` | FARMACEUTICO | Ver y dispensar las recetas reservadas (lista con auto-refresco cada 15 s) y consultar todas las recetas en solo lectura |
+| `frontend/inventario.html` | autenticado | Cargar, editar y eliminar stock por medicamento y sucursal |
+
+| Archivo | Función |
+|---|---|
+| `frontend/js/api.js` | Configuración de la API, sesión (token en `localStorage`), `fetch` con `Authorization` y helpers de UI |
+| `frontend/js/auth.js`, `medico.js`, `farmaceutico.js`, `inventario.js` | Lógica de cada pantalla |
+| `frontend/css/styles.css` | Estilos (sin frameworks) |
 
 ### Prueba rápida de punta a punta
 
@@ -512,11 +544,24 @@ Notas:
   apuntando a su pom, p. ej.
   `cd notification-service && ./mvnw -f ../api-gateway/pom.xml clean package`
   → genera `api-gateway/target/api-gateway-0.0.1-SNAPSHOT.jar`.
+  Tampoco tiene tests: solo enruta peticiones (ver pendiente 1).
 - Los tests de arranque (`contextLoads`) de auth/receta/inventory/dispensing
   necesitan las BDs levantadas y las variables del `.env`. Para correr **solo
   los tests unitarios** sin infraestructura: `./mvnw test -Dtest=*Test`.
 - `notification-service` pasa `./mvnw clean package` completo sin necesitar
   infraestructura (sus tests no requieren LocalStack ni Mailpit).
+
+Tests unitarios por servicio (los que corre el CI, sin infraestructura):
+
+| Servicio | Clases de test | Tests |
+|---|---|---|
+| `auth-service` | `AuthServiceTest`, `SeedDataConfigTest` | 10 |
+| `receta-service` | `RecetaServiceTest`, `EstadoRecetaConstraintMigrationTest` | 9 |
+| `inventory-service` | `StockServiceTest`, `ReservaStockListenerTest` | 8 |
+| `dispensing-service` | `DispensacionServiceTest` | 3 |
+| `notification-service` | `NotificacionServiceTest`, `NotificacionRecetaListenerTest` | 5 |
+| `api-gateway` | — | 0 |
+| **Total** | **9 clases** | **35** |
 
 ---
 
@@ -526,34 +571,43 @@ Repositorio: [github.com/BenjaminSegovia/RecetasYa](https://github.com/BenjaminS
 
 | Rama | Rol |
 |---|---|
-| `main` | Rama estable; es la rama por defecto del repositorio en GitHub. |
+| `main` | Rama estable; es la rama por defecto del repositorio en GitHub. Solo llega por PR desde `develop`. |
 | `develop` | Rama de integración: aquí se acumulan los cambios listos para probar antes de pasar a `main`. |
-| `feature/*` | Ramas de funcionalidad: se crean desde `develop` y se integran de vuelta con un PR. |
+| `feature/*` | Funcionalidad nueva (p. ej. `feature/frontend`): se crea desde `develop` y se integra de vuelta con merge/PR. |
+| `fix/*` | Corrección de bugs (p. ej. `fix/seed-email`, `fix/receta-estado-constraint`). |
+| `chore/*` | Mantención sin cambio funcional (p. ej. `chore/ci-actualizar-actions`, `chore/frontend-placeholders`). |
 
-Ramas existentes:
+Ramas existentes (todas **ya integradas en `develop`** y publicadas en GitHub):
 
 ```text
-main
-develop
-feature/receta-crud
-feature/receta-manejo-errores
-feature/doc-resumen-gateway          (integrada en develop)
-feature/manejador-errores            (integrada en develop)
-feature/healthchecks-actuator        (integrada en develop)
-feature/ci-github-actions            (integrada en develop)
-feature/doc-actualizacion            (esta documentación)
+main                                   ← estable, sincronizada con develop vía PR
+develop                                ← integración
+feature/doc-resumen-gateway
+feature/manejador-errores
+feature/healthchecks-actuator
+feature/ci-github-actions
+feature/doc-actualizacion
+feature/frontend
+fix/seed-email
+fix/receta-estado-constraint
+chore/ci-actualizar-actions
+chore/frontend-placeholders
 ```
 
-> Las ramas ya integradas se pueden borrar (`git branch -d <rama>` y
-> eliminarlas de GitHub) para no dejar basura.
+> Como todo ya está integrado, estas ramas se pueden borrar cuando el equipo
+> lo decida (`git branch -d <rama>` y eliminarlas de GitHub) para no dejar
+> basura. Verificación útil antes de borrar:
+> `git branch --merged develop`.
 
-Flujo básico:
+Flujo que se usa en el proyecto:
 
 ```bash
 git checkout develop            # partir de la rama de integración
-git checkout -b feature/x       # crear una rama de feature nueva
-git push -u origin feature/x    # publicarla en GitHub
-git checkout develop            # integrar (merge o PR)
+git checkout -b feature/x       # crear la rama nueva
+# ... cambios y commits ...
+git checkout develop            # integrar
+git merge --no-ff feature/x     # merge dejando visible la rama en el historial
+git push origin develop feature/x
 ```
 
 ### Integración continua (GitHub Actions)
@@ -569,25 +623,35 @@ cada **Pull Request**:
 > El job de tests corre **solo los tests unitarios** (`*Test`): los
 > `*ApplicationTests` (con `contextLoads`) necesitan las 4 bases de datos,
 > LocalStack y Mailpit, que en CI no existen. Para correrlos haría falta
-> Testcontainers (ver pendiente 2 de la sección 12).
+> Testcontainers (ver pendiente 1 de la sección 12).
 
 ---
 
 ## 11. Convenciones de código
 
-Cada servicio sigue la misma estructura por capas:
+Los servicios REST (`auth`, `receta`, `inventory`, `dispensing`) comparten la
+misma estructura por capas:
 
 ```src/main/java/cl/duoc/<servicio>/
 ├── controller/    → expone la API REST
-├── service/       → lógica de negocio
+├── service/       → lógica de negocio (incluye los clientes REST y el publisher SQS)
 ├── repository/    → acceso a datos (Spring Data JPA)
-├── model/         → entidades JPA
+├── model/         → entidades JPA (Role, Receta, StockMedicamento, Dispensacion...)
 ├── dto/           → objetos de entrada/salida
-├── security/      → SecurityConfig + JwtService
-├── config/        → configuración (p. ej. SqsConfig)
-├── exception/     → excepciones + manejo de errores
-└── messaging/     → publishers/listeners SQS (inventory y notification)
+├── security/      → SecurityConfig (JWT + X-Internal-Api-Key)
+├── config/        → configuración (SqsConfig, SeedDataConfig, EstadoRecetaConstraintMigration)
+├── exception/     → excepciones + GlobalExceptionHandler / ErrorResponse
+└── messaging/     → publishers/listeners SQS (solo inventory-service)
 ```
+
+Variaciones:
+
+- **`notification-service`** es un worker sin API REST: solo tiene `config/`,
+  `dto/`, `messaging/` y `service/`.
+- **`api-gateway`** no sigue la estructura por capas: tiene la clase principal
+  y `config/CorsConfig`.
+- **`auth-service`** es el único con `JwtService` (emite los JWT); `auth` y
+  `receta` además tienen `InternalApiKeyFilter` para sus endpoints internos.
 
 Paquete base: `cl.duoc.<nombre-servicio>`.
 
@@ -612,7 +676,9 @@ para relaciones entidad ↔ entidad. El `@JoinColumn` define la columna foránea
 
 ## 12. Estado actual y pendientes
 
-**Funciona hoy:**
+### Funciona hoy
+
+**Backend y negocio**
 
 - Registro/login con JWT y control de roles.
 - Ciclo completo: crear receta → reserva de stock por SQS → dispensación.
@@ -620,53 +686,66 @@ para relaciones entidad ↔ entidad. El `@JoinColumn` define la columna foránea
   email al médico cuando su receta queda `RESERVADA` o `SIN_STOCK`. El endpoint
   interno `GET /internal/usuarios/{username}` de `auth-service` entrega el email.
   En local los emails se capturan en **Mailpit** (`http://localhost:8025`).
-- **API Gateway** (`:8080`): punto de entrada único; enruta `/api/<servicio>/**`
-  a cada servicio, así los clientes no necesitan conocer los puertos internos.
-- **Secretos externalizados**: `JWT_SECRET`, credenciales de PostgreSQL, el token
-  de LocalStack, la clave interna y la contraseña de las semillas salen de
-  variables de entorno (plantilla en `.env.example`).
-- Las colas SQS se crean automáticamente al arrancar LocalStack.
 - **Endpoints internos protegidos**: `PATCH /recetas/{id}/estado` y
   `GET /internal/usuarios/{username}` exigen la cabecera `X-Internal-Api-Key`
   (`INTERNAL_API_KEY`); los servicios clientes la envían.
-- **Datos semilla** con perfil `seed`: `medico1` (con email) y `farma1` en
-  auth-service (contraseña desde `SEED_PASSWORD`); stock de prueba en
-  inventory-service. El seed además **completa el `email` si un usuario
-  existente quedó sin él** (usuarios creados antes de que existiera el campo
-  no recibían notificaciones) y avisa en el arranque con un `WARN` si queda
-  algún usuario sin email.
 - **Manejo de errores centralizado en los 4 servicios REST**: `receta-service`,
   `auth-service`, `inventory-service` y `dispensing-service` comparten el mismo
   `GlobalExceptionHandler` + `ErrorResponse` (`timestamp`, `status`, `error`,
   `message`, `path`, `fieldErrors`), en lugar del error por defecto de Spring.
   `dispensing-service` además traduce los errores que llegan de `receta-service`
   (404 si la receta no existe, 502 si ese servicio falla).
-- **Salud verificable**: Actuator en los 6 módulos (`/actuator/health`) y
-  `healthcheck` + `depends_on: condition: service_healthy` en el compose; las
-  12 contenedores quedan `healthy` y los servicios arrancan en orden.
-- **CI con GitHub Actions**: tests unitarios de los 6 módulos y validación del
-  `docker-compose.yml` en cada push/PR (sección 10).
-- **Frontend web** (`frontend/`): HTML + CSS + JS puro, sin frameworks ni build,
-  servido con Live Server (`:5501`). Login/registro, panel del médico (crear,
-  editar, eliminar y filtrar recetas), panel del farmacéutico (dispensar las
-  reservadas, con auto-refresco) y carga de inventario. El **CORS** se resuelve
-  en el `api-gateway` (`CorsConfig`), que es el único punto por donde entra el
-  navegador.
 - **Bug corregido en recetas**: el `CHECK` de `recetas.estado` en las bases
   existentes estaba creado con 3 estados (faltaba `SIN_STOCK`, que se agregó
   después al enum y `ddl-auto: update` nunca actualiza constraints), por lo que
   una receta sin stock devolvía **500** en vez de quedar `SIN_STOCK`.
   `EstadoRecetaConstraintMigration` (receta-service) recrea el constraint con
   los estados del enum en cada arranque; es idempotente y no toca datos.
-- **Tests unitarios** (JUnit 5 + Mockito) en los 5 servicios: 35 tests de la
-  lógica de negocio (más los 5 `contextLoads`, que necesitan infraestructura).
+- **Datos semilla** con perfil `seed`: `medico1` (con email) y `farma1` en
+  auth-service (contraseña desde `SEED_PASSWORD`); stock de prueba en
+  inventory-service. El seed además **completa el `email` si un usuario
+  existente quedó sin él** (usuarios creados antes de que existiera el campo
+  no recibían notificaciones) y avisa en el arranque con un `WARN` si queda
+  algún usuario sin email.
+
+**Frontend**
+
+- **Interfaz web** (`frontend/`): HTML + CSS + JS puro, sin frameworks ni build,
+  servido con Live Server (`:5501`). Login/registro, panel del médico (crear,
+  editar, eliminar y filtrar recetas), panel del farmacéutico (dispensar las
+  reservadas, con auto-refresco) y carga de inventario. El **CORS** se resuelve
+  en el `api-gateway` (`CorsConfig`), que es el único punto por donde entra el
+  navegador (sección 7 y sección 8.4).
+
+**Fiabilidad y operación**
+
+- **API Gateway** (`:8080`): punto de entrada único; enruta `/api/<servicio>/**`
+  a cada servicio, así los clientes no necesitan conocer los puertos internos, y
+  resuelve el **CORS** para el frontend (sección 7).
+- **Salud verificable**: Actuator en los 6 módulos (`/actuator/health`) y
+  `healthcheck` + `depends_on: condition: service_healthy` en el compose; las
+  12 contenedores quedan `healthy` y los servicios arrancan en orden.
+- **Secretos externalizados**: `JWT_SECRET`, credenciales de PostgreSQL, el token
+  de LocalStack, la clave interna, la contraseña de las semillas y los orígenes
+  CORS salen de variables de entorno (plantilla en `.env.example`).
+- Las colas SQS se crean automáticamente al arrancar LocalStack.
 - 5 servicios + gateway + Mailpit contenedorizados con `docker compose up --build`.
 
-**Pendiente / puntos a mejorar:**
+**Calidad**
+
+- **CI con GitHub Actions**: tests unitarios de los 6 módulos y validación del
+  `docker-compose.yml` en cada push/PR (sección 10).
+- **Tests unitarios** (JUnit 5 + Mockito): **35 tests en verde** en 9 clases de
+  test — auth 10, receta 9, inventory 8, dispensing 3, notification 5
+  (detalle en la sección 9). Además existen 5 `contextLoads`, de los cuales los
+  de auth/receta/inventory/dispensing necesitan la infraestructura levantada.
+
+### Pendiente / puntos a mejorar
 
 1. **Sin tests de integración en CI.** Los `*ApplicationTests` no corren porque
    necesitan infraestructura; falta **Testcontainers** (PostgreSQL + LocalStack)
-   para poder ejecutarlos dentro del pipeline.
+   para poder ejecutarlos dentro del pipeline. Relacionado: `api-gateway` hoy no
+   tiene ningún test.
 2. **Resiliencia en SQS.** No hay DLQ ni reintentos configurados en
    `ReservaStockListener`, ni **idempotencia**: un mensaje entregado dos veces
    podría descontar stock dos veces.
@@ -677,3 +756,6 @@ para relaciones entidad ↔ entidad. El `@JoinColumn` define la columna foránea
    probar la API desde el navegador.
 5. **`api-gateway` no tiene wrapper `mvnw` propio**: se usa el de otro servicio
    con `-f ../api-gateway/pom.xml` (sección 9).
+6. **El médico no es avisado cuando la receta se dispensa**: `notification-service`
+   solo envía emails por `RESERVADA` y `SIN_STOCK` (nadie publica en
+   `notificacion-queue` al dispensar).
