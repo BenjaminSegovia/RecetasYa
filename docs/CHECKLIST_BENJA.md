@@ -75,15 +75,15 @@
 ## 4. Mensaje listo para copiar/pegar
 
 ```text
-Hola Benja, la EP3 ya está implementada y desplegada. Necesito que hagas tu parte:
+Hola Benja, la EP3 ya está implementada y el CI está verde. Falta desplegar en AWS
+(necesito las credenciales del Learner Lab) y grabar el video. Necesito que hagas tu parte:
 
 1) GitHub:
    - Dame Admin en BenjaminSegovia/RecetasYa o agrega tú los secrets.
    - Activa Actions con "Read and write permissions".
    - Revisa y mergea el PR: https://github.com/BenjaminSegovia/RecetasYa/pull/10
      (feature/ep3-cloud -> develop -> main). Los tests ya están verdes.
-   - Los packages de GHCR quedan bajo jjesusdev; los pongo públicos yo o hacemos
-     docker login ghcr.io en el manager.
+   - Las 6 imágenes de GHCR ya están públicas y se pueden descargar sin login.
 
 2) Secrets/variables: te paso la lista exacta y las credenciales del Learner Lab
    por Bitwarden/1Password. No las subas al repo.
