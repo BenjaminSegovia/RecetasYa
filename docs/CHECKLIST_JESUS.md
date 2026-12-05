@@ -4,7 +4,9 @@
 
 - [ ] Docker Desktop abierto y WSL Integration activa.
 - [ ] `cp .env.example .env` y completar secretos (LocalStack 2.3.2 no usa token).
-- [ ] `docker compose up --build -d`
+- [ ] PC con poca RAM: `docker compose pull && docker compose up -d --no-build`
+      (usa las imágenes de GHCR; evita compilar 6 Maven en paralelo).
+- [ ] Si se compila: `COMPOSE_PARALLEL_LIMIT=1 docker compose build` y luego `up -d`.
 - [ ] `docker compose ps` → 13 contenedores healthy.
 - [ ] `curl http://localhost:8080/actuator/health`
 - [ ] `python3 scripts/e2e.py http://localhost:8080/api`

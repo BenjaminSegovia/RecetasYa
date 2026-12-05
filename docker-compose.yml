@@ -107,6 +107,7 @@ services:
       start_period: 30s
 
   auth-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-auth-service:${IMAGE_TAG:-latest}
     build: ./auth-service
     container_name: auth-service
     restart: unless-stopped
@@ -134,6 +135,7 @@ services:
       start_period: 60s
 
   receta-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-receta-service:${IMAGE_TAG:-latest}
     build: ./receta-service
     container_name: receta-service
     restart: unless-stopped
@@ -161,6 +163,7 @@ services:
       start_period: 60s
 
   inventory-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-inventory-service:${IMAGE_TAG:-latest}
     build: ./inventory-service
     container_name: inventory-service
     restart: unless-stopped
@@ -196,6 +199,7 @@ services:
       start_period: 60s
 
   dispensing-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-dispensing-service:${IMAGE_TAG:-latest}
     build: ./dispensing-service
     container_name: dispensing-service
     restart: unless-stopped
@@ -224,6 +228,7 @@ services:
       start_period: 60s
 
   notification-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-notification-service:${IMAGE_TAG:-latest}
     build: ./notification-service
     container_name: notification-service
     restart: unless-stopped
@@ -257,6 +262,7 @@ services:
   # Punto de entrada único: los clientes solo conocen el puerto 8080.
   # Enruta /api/<servicio>/** al servicio correspondiente.
   api-gateway:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-api-gateway:${IMAGE_TAG:-latest}
     build: ./api-gateway
     container_name: api-gateway
     restart: unless-stopped

@@ -90,9 +90,20 @@ cp .env.example .env
 # Editar .env: POSTGRES_PASSWORD, JWT_SECRET (32+ caracteres),
 # INTERNAL_API_KEY y SEED_PASSWORD.
 
-docker compose up --build -d
+# Opción A (recomendada en PC con poca RAM): usar las imágenes ya construidas
+# por GitHub Actions. No compila nada localmente.
+docker compose pull
+docker compose up -d --no-build
+
+# Opción B: compilar localmente. En un PC de 8 GB hacerlo de a uno para no
+# agotar la memoria (cada build de Maven usa ~1 GB).
+COMPOSE_PARALLEL_LIMIT=1 docker compose build
+docker compose up -d
 docker compose ps
 ```
+
+> Si los packages de GHCR están privados: `docker login ghcr.io` antes del
+> `pull`, o pide a Benja que los ponga públicos (Settings → Packages).
 
 Servicios:
 
