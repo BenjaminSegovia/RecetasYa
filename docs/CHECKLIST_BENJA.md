@@ -29,11 +29,16 @@
 
 - [ ] Settings → Secrets and variables → Actions → **Variables**:
       `DEPLOY_ENABLED=true`, `AWS_REGION=us-east-1`, `STACK_NAME=recetaya-ep3`.
-- [ ] Después del primer build: GitHub → **Packages** → cada imagen →
-      Settings → Change visibility → **Public**. Si no, avisar a Jesús para
-      hacer `docker login ghcr.io` en el manager.
-- [ ] Revisar y aprobar el PR `feature/ep3-cloud` → `develop` → `main`.
-- [ ] Verificar que el pipeline quede verde.
+- [ ] Después del primer build: GitHub → **Packages** → cada imagen
+      (`recetaya-auth-service`, `recetaya-receta-service`, etc.) →
+      Settings → Change visibility → **Public**. Jesús puede hacerlo porque
+      las imágenes se publican bajo su usuario `jjesusdev`; si quedan privadas,
+      hay que hacer `docker login ghcr.io` en el manager.
+- [ ] Revisar y aprobar el PR:
+      https://github.com/BenjaminSegovia/RecetasYa/pull/10
+      (`feature/ep3-cloud` → `develop` → `main`).
+- [ ] Verificar que el pipeline quede verde (los tests ya pasaron; el build de
+      imágenes corre en el fork `jjesusdev/RecetasYa`).
 
 > Si no quiere dar Admin: puede agregar los secrets él mismo y mergear el PR;
 > Jesús igual puede hacer push a la rama porque tiene permiso de escritura.
@@ -75,8 +80,10 @@ Hola Benja, la EP3 ya está implementada y desplegada. Necesito que hagas tu par
 1) GitHub:
    - Dame Admin en BenjaminSegovia/RecetasYa o agrega tú los secrets.
    - Activa Actions con "Read and write permissions".
-   - Después del primer push, pon públicos los packages de GHCR.
-   - Revisa y mergea feature/ep3-cloud -> develop -> main.
+   - Revisa y mergea el PR: https://github.com/BenjaminSegovia/RecetasYa/pull/10
+     (feature/ep3-cloud -> develop -> main). Los tests ya están verdes.
+   - Los packages de GHCR quedan bajo jjesusdev; los pongo públicos yo o hacemos
+     docker login ghcr.io en el manager.
 
 2) Secrets/variables: te paso la lista exacta y las credenciales del Learner Lab
    por Bitwarden/1Password. No las subas al repo.

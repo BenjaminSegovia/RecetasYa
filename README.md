@@ -389,6 +389,7 @@ está definido, verifica el PDF con `aws s3api head-object`.
 | Síntoma | Causa / solución |
 |---|---|
 | `docker: command not found` en WSL | Abrir Docker Desktop y activar WSL Integration para Ubuntu |
+| El PC se congela al compilar | 6 builds Maven en paralelo agotan 8 GB de RAM. Usar `docker compose pull && docker compose up -d --no-build`, o `COMPOSE_PARALLEL_LIMIT=1 docker compose build` con las apps cerradas |
 | LocalStack no arranca | Usar la versión fijada `localstack/localstack:2.3.2` (community, sin token) |
 | `docker stack deploy` no encuentra imágenes | Packages GHCR privados: hacerlos públicos o `docker login ghcr.io` en el manager |
 | Gateway responde 502 | Servicios aún arrancando: `docker service ps` y `docker service logs` |
@@ -403,6 +404,8 @@ está definido, verifica el PDF con `aws s3api head-object`.
 
 - Repositorio (fork de trabajo): `https://github.com/jjesusdev/RecetasYa`
 - Repositorio original: `https://github.com/BenjaminSegovia/RecetasYa`
+- Pull Request: `https://github.com/BenjaminSegovia/RecetasYa/pull/10`
+- Imágenes: `ghcr.io/jjesusdev/recetaya-*` (públicas o `docker login ghcr.io`)
 - Video: _(completar link de YouTube unlisted o Drive)_
 - Guion: [`docs/GUION_VIDEO.md`](docs/GUION_VIDEO.md)
 - Checklist de Benja: [`docs/CHECKLIST_BENJA.md`](docs/CHECKLIST_BENJA.md)
