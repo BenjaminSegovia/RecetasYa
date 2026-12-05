@@ -1,9 +1,11 @@
 package cl.duoc.dispensingservice.service;
 
+import cl.duoc.dispensingservice.dto.DispensacionMensaje;
 import cl.duoc.dispensingservice.dto.DispensacionResponse;
 import cl.duoc.dispensingservice.dto.RecetaInfo;
 import cl.duoc.dispensingservice.exception.DispensacionYaExisteException;
 import cl.duoc.dispensingservice.exception.RecetaNoReservadaException;
+import cl.duoc.dispensingservice.messaging.DispensacionPublisher;
 import cl.duoc.dispensingservice.model.Dispensacion;
 import cl.duoc.dispensingservice.repository.DispensacionRepository;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +21,7 @@ public class DispensacionService {
     
     private final DispensacionRepository dispensacionRepository;
     private final RecetaClient recetaClient;
+    private final DispensacionPublisher dispensacionPublisher;
 
     public DispensacionResponse dispensar(Long recetaId) {
         if (dispensacionRepository.findByRecetaId(recetaId).isPresent()) {
@@ -45,6 +48,19 @@ public class DispensacionService {
         dispensacion = dispensacionRepository.save(dispensacion);
 
         recetaClient.marcarComoDispensada(recetaId);
+
+        // Evento para la Lambda de comprobantes. Incluye todos los datos que
+        // el PDF necesita para no depender de otras bases de datos.
+        dispensacionPublisher.publicar(DispensacionMensaje.builder()
+                .dispensacionId(dispensacion.getId())
+                .recetaId(dispensacion.getRecetaId())
+                .farmaceuticoUsername(dispensacion.getFarmaceuticoUsername())
+                .medicoUsername(receta.getMedicoUsername())
+                .pacienteNombre(receta.getPacienteNombre())
+                .sucursal(dispensacion.getSucursal())
+                .fechaDispensacion(dispensacion.getFechaDispensacion())
+                .medicamentos(receta.getMedicamentos())
+                .build());
 
         return DispensacionResponse.builder()
                 .id(dispensacion.getId())

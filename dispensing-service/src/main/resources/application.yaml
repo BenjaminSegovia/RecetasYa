@@ -25,6 +25,14 @@ jwt:
 receta-service:
   base-url: ${RECETA_SERVICE_URL:http://localhost:8082}
 
+# Cola donde se publica cada dispensación. La consume la función Lambda
+# "comprobante", que genera el PDF y lo guarda en S3.
+aws:
+  sqs:
+    endpoint: ${AWS_SQS_ENDPOINT:}
+    region: ${AWS_SQS_REGION:us-east-1}
+    queue-name: ${AWS_SQS_QUEUE_NAME:dispensacion-queue}
+
 # Clave compartida para los endpoints internos entre servicios
 # (PATCH /recetas/{id}/estado).
 internal:

@@ -1,13 +1,40 @@
-# Etapa 1: compilar el proyecto con Maven
+# syntax=docker/dockerfile:1.7
+# ---------------------------------------------------------------------------
+# Imagen de producción multi-stage para api-gateway.
+#   - Etapa build: compila con Maven y cachea ~/.m2 entre builds.
+#   - Etapa runtime: solo JRE Alpine, usuario no root y healthcheck.
+# ---------------------------------------------------------------------------
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /app
-COPY pom.xml .
-COPY src ./src
-RUN mvn clean package -DskipTests
 
-# Etapa 2: imagen final, liviana, solo con el JAR ya compilado
-FROM eclipse-temurin:21-jre-alpine
+# Primero solo el POM: si las dependencias no cambian, esta capa se reutiliza.
+COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -q dependency:go-offline
+
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -q clean package -DskipTests
+
+FROM eclipse-temurin:21-jre-alpine AS runtime
+
+# Usuario sin privilegios: si el proceso se compromete, no es root.
+RUN addgroup -S app && adduser -S -G app -h /app app
 WORKDIR /app
-COPY --from=build /app/target/*.jar app.jar
+
+COPY --from=build --chown=app:app /app/target/*.jar app.jar
+
+USER app
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+
+# MaxRAMPercentage hace que la JVM respete el límite de memoria del contenedor.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65.0 -XX:+UseSerialGC -Djava.security.egd=file:/dev/./urandom"
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/actuator/health || exit 1
+
+LABEL org.opencontainers.image.title="api-gateway" \
+      org.opencontainers.image.source="https://github.com/BenjaminSegovia/RecetasYa" \
+      org.opencontainers.image.description="RecetaYA - api-gateway"
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]

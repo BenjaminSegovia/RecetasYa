@@ -4,6 +4,7 @@ import cl.duoc.dispensingservice.dto.DispensacionResponse;
 import cl.duoc.dispensingservice.dto.RecetaInfo;
 import cl.duoc.dispensingservice.exception.DispensacionYaExisteException;
 import cl.duoc.dispensingservice.exception.RecetaNoReservadaException;
+import cl.duoc.dispensingservice.messaging.DispensacionPublisher;
 import cl.duoc.dispensingservice.model.Dispensacion;
 import cl.duoc.dispensingservice.repository.DispensacionRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -37,6 +38,9 @@ class DispensacionServiceTest {
 
     @Mock
     private RecetaClient recetaClient;
+
+    @Mock
+    private DispensacionPublisher dispensacionPublisher;
 
     @InjectMocks
     private DispensacionService dispensacionService;
@@ -89,6 +93,9 @@ class DispensacionServiceTest {
 
         // Marca la receta como DISPENSADA (PATCH interno con API key).
         verify(recetaClient).marcarComoDispensada(1L);
+
+        // Publica el evento que dispara la Lambda del comprobante PDF.
+        verify(dispensacionPublisher).publicar(any());
     }
 
     @Test

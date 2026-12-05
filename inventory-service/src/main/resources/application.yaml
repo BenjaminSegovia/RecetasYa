@@ -24,12 +24,12 @@ jwt:
 # Cola SQS apuntando a LocalStack mientras se desarrolla en local.
 aws:
   sqs:
-    endpoint: ${AWS_SQS_ENDPOINT:http://localhost:4566}
-    region: us-east-1
-    queue-name: reserva-stock-queue
+    endpoint: ${AWS_SQS_ENDPOINT:}
+    region: ${AWS_SQS_REGION:us-east-1}
+    queue-name: ${AWS_SQS_QUEUE_NAME:reserva-stock-queue}
     # Cola donde se publica el resultado (RESERVADA / SIN_STOCK) para que
     # notification-service avise al médico.
-    notificacion-queue-name: notificacion-queue
+    notificacion-queue-name: ${AWS_SQS_NOTIFICACION_QUEUE_NAME:notificacion-queue}
 
 # URL de receta-service, para avisarle cuando una receta queda reservada.
 receta-service:
