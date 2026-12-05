@@ -81,17 +81,19 @@ services:
   # LocalStack: emula SQS localmente para no depender de una cuenta AWS
   # mientras se desarrolla y prueba en el equipo.
   localstack:
-    image: localstack/localstack:latest
+    # Versión community que no exige token; SQS es suficiente para local.
+    # En AWS se usan las colas reales creadas por CloudFormation.
+    image: localstack/localstack:2.3.2
     container_name: localstack
     restart: unless-stopped
     environment:
       - SERVICES=sqs
       - DEBUG=1
-      - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN}
     # Crea las colas al arrancar, para no tener que crearlas a mano.
     command: >
       sh -c "awslocal sqs create-queue --queue-name reserva-stock-queue &&
              awslocal sqs create-queue --queue-name notificacion-queue &&
+             awslocal sqs create-queue --queue-name dispensacion-queue &&
              sleep infinity"
     ports:
       - "4566:4566"
@@ -105,6 +107,7 @@ services:
       start_period: 30s
 
   auth-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-auth-service:${IMAGE_TAG:-latest}
     build: ./auth-service
     container_name: auth-service
     restart: unless-stopped
@@ -132,6 +135,7 @@ services:
       start_period: 60s
 
   receta-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-receta-service:${IMAGE_TAG:-latest}
     build: ./receta-service
     container_name: receta-service
     restart: unless-stopped
@@ -147,6 +151,8 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY}
       AWS_SQS_ENDPOINT: http://localstack:4566
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: reserva-stock-queue
     ports:
       - "8082:8082"
     healthcheck:
@@ -157,6 +163,7 @@ services:
       start_period: 60s
 
   inventory-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-inventory-service:${IMAGE_TAG:-latest}
     build: ./inventory-service
     container_name: inventory-service
     restart: unless-stopped
@@ -176,6 +183,9 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY}
       AWS_SQS_ENDPOINT: http://localstack:4566
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: reserva-stock-queue
+      AWS_SQS_NOTIFICACION_QUEUE_NAME: notificacion-queue
       RECETA_SERVICE_URL: http://receta-service:8082
       # Perfil de datos semilla (stock de prueba); quitar en producción.
       SPRING_PROFILES_ACTIVE: seed
@@ -189,6 +199,7 @@ services:
       start_period: 60s
 
   dispensing-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-dispensing-service:${IMAGE_TAG:-latest}
     build: ./dispensing-service
     container_name: dispensing-service
     restart: unless-stopped
@@ -204,6 +215,9 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY}
       RECETA_SERVICE_URL: http://receta-service:8082
+      AWS_SQS_ENDPOINT: http://localstack:4566
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: dispensacion-queue
     ports:
       - "8084:8084"
     healthcheck:
@@ -214,6 +228,7 @@ services:
       start_period: 60s
 
   notification-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-notification-service:${IMAGE_TAG:-latest}
     build: ./notification-service
     container_name: notification-service
     restart: unless-stopped
@@ -229,6 +244,8 @@ services:
         condition: service_healthy
     environment:
       AWS_SQS_ENDPOINT: http://localstack:4566
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_NOTIFICACION_QUEUE_NAME: notificacion-queue
       AUTH_SERVICE_URL: http://auth-service:8081
       INTERNAL_API_KEY: ${INTERNAL_API_KEY}
       MAIL_HOST: mailpit
@@ -245,6 +262,7 @@ services:
   # Punto de entrada único: los clientes solo conocen el puerto 8080.
   # Enruta /api/<servicio>/** al servicio correspondiente.
   api-gateway:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-api-gateway:${IMAGE_TAG:-latest}
     build: ./api-gateway
     container_name: api-gateway
     restart: unless-stopped
@@ -273,6 +291,24 @@ services:
       timeout: 5s
       retries: 10
       start_period: 60s
+
+  # Frontend estático servido por Nginx en el puerto 5501. En cloud se sube
+  # el mismo directorio a S3, pero en local así probamos el flujo completo
+  # sin depender de Live Server.
+  frontend:
+    image: nginx:1.27-alpine
+    container_name: frontend
+    restart: unless-stopped
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "5501:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # SMTP de desarrollo: captura los emails que envía notification-service
   # y los muestra en la interfaz web http://localhost:8025.

@@ -1,0 +1,310 @@
+# Stack de Docker Swarm para el ambiente cloud.
+#
+# Diferencias deliberadas con docker-compose.yml (que es para local):
+#   - No hay "build": las imágenes ya vienen construidas desde GHCR.
+#   - No hay "container_name" ni "depends_on": Swarm programa réplicas.
+#   - Un solo Postgres con cuatro bases lógicas, fijado al manager.
+#   - Solo el API Gateway publica el puerto 8080; Mailpit queda restringido.
+#
+# Variables (se cargan desde .env antes de `docker stack deploy`):
+#   IMAGE_PREFIX   ghcr.io/<owner>       (por defecto ghcr.io/jjesusdev)
+#   IMAGE_TAG      sha o latest
+#   POSTGRES_USER / POSTGRES_PASSWORD
+#   JWT_SECRET / INTERNAL_API_KEY / SEED_PASSWORD
+#   FRONTEND_ORIGINS  URL del frontend en S3
+version: "3.9"
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # El manager recibe este archivo por SCP en swarm/deploy.sh.
+      # Se ejecuta solo la primera vez (volumen vacío).
+      - /home/ec2-user/recetaya/infra/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          memory: 768M
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 0
+
+  auth-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-auth-service:${IMAGE_TAG:-latest}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/auth_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      SPRING_PROFILES_ACTIVE: seed
+      SEED_PASSWORD: ${SEED_PASSWORD}
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  receta-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-receta-service:${IMAGE_TAG:-latest}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/receta_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: reserva-stock-queue
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8082/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  inventory-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-inventory-service:${IMAGE_TAG:-latest}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/inventory_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: reserva-stock-queue
+      AWS_SQS_NOTIFICACION_QUEUE_NAME: notificacion-queue
+      RECETA_SERVICE_URL: http://receta-service:8082
+      SPRING_PROFILES_ACTIVE: seed
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8083/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  dispensing-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-dispensing-service:${IMAGE_TAG:-latest}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/dispensing_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      RECETA_SERVICE_URL: http://receta-service:8082
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_QUEUE_NAME: dispensacion-queue
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8084/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  notification-service:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-notification-service:${IMAGE_TAG:-latest}
+    environment:
+      AWS_SQS_REGION: us-east-1
+      AWS_SQS_NOTIFICACION_QUEUE_NAME: notificacion-queue
+      AUTH_SERVICE_URL: http://auth-service:8081
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8085/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api-gateway:
+    image: ${IMAGE_PREFIX:-ghcr.io/jjesusdev}/recetaya-api-gateway:${IMAGE_TAG:-latest}
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8081
+      RECETA_SERVICE_URL: http://receta-service:8082
+      INVENTORY_SERVICE_URL: http://inventory-service:8083
+      DISPENSING_SERVICE_URL: http://dispensing-service:8084
+      FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:5501}
+    ports:
+      - target: 8080
+        published: 8080
+        protocol: tcp
+        mode: ingress
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    deploy:
+      replicas: 1
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Mailpit captura los correos de notificación. En la demo se abre solo
+  # desde la IP permitida (SshCidr) para no exponerlo a Internet.
+  mailpit:
+    image: axllent/mailpit:latest
+    networks:
+      - backend
+    ports:
+      - target: 8025
+        published: 8025
+        protocol: tcp
+        mode: ingress
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+networks:
+  backend:
+    driver: overlay
+    attachable: false
+
+volumes:
+  postgres-data:

@@ -3,11 +3,14 @@
  * configuración, sesión (token + rol), el fetch con Authorization y los
  * helpers de UI (mensajes, badges, header).
  *
- * El frontend corre en Live Server (otro origen que la API), por eso la API
- * está en URL absoluta y el backend tiene CORS habilitado para ese origen.
+ * La URL de la API se toma de config.js (generado en el despliegue). Si el
+ * archivo no está o no define nada, se usa el gateway local como fallback.
+ * El backend tiene CORS habilitado para el origen desde donde se sirve.
  */
 
-const API_BASE = "http://localhost:8080/api";
+const API_BASE =
+  (window.RECETAYA_CONFIG && window.RECETAYA_CONFIG.API_BASE) ||
+  "http://localhost:8080/api";
 
 const CLAVE_TOKEN = "recetaya_token";
 const CLAVE_USUARIO = "recetaya_usuario";

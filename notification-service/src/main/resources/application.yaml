@@ -17,10 +17,10 @@ spring:
 # Cola apuntando a LocalStack mientras se desarrolla en local.
 aws:
   sqs:
-    endpoint: ${AWS_SQS_ENDPOINT:http://localhost:4566}
-    region: us-east-1
+    endpoint: ${AWS_SQS_ENDPOINT:}
+    region: ${AWS_SQS_REGION:us-east-1}
     # Cola que inventory-service usa para avisar el estado de las recetas.
-    notificacion-queue-name: notificacion-queue
+    notificacion-queue-name: ${AWS_SQS_NOTIFICACION_QUEUE_NAME:notificacion-queue}
 
 # URL de auth-service, para buscar el email del médico a notificar.
 auth-service:

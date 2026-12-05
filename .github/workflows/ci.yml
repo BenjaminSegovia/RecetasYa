@@ -1,30 +1,44 @@
-# Pipeline de integración continua.
+# Pipeline CI/CD de RecetaYA para la EP3.
 #
-# Corre en cada push a main/develop y en cada Pull Request:
-#   1. tests  - `mvn test` en los 6 módulos (en paralelo).
-#   2. compose - valida que docker-compose.yml + .env.example sean coherentes.
+# Etapas:
+#   tests            -> tests unitarios de los 6 microservicios y de la Lambda.
+#   compose          -> valida docker-compose.yml contra .env.example.
+#   build-and-push   -> construye las 6 imágenes y las publica en GHCR.
+#   provision        -> manual (workflow_dispatch): CloudFormation + SQS/S3/Lambda.
+#   deploy           -> en push a main: copia el stack al manager y hace
+#                       `docker stack deploy` por SSH.
+#   smoke            -> healthcheck + flujo E2E contra la URL pública.
 #
-# Se usan los tests unitarios (`*Test`) y NO los de arranque
-# (`*ApplicationTests`, con contextLoads): esos necesitan las 4 bases de
-# datos, LocalStack y Mailpit levantados, que en CI no están.
-# Si algún día se quieren correr, hay que agregar Testcontainers.
+# Para habilitar deploy/smoke hay que crear la variable de repositorio
+# DEPLOY_ENABLED=true y los secrets indicados en README.md.
+# Sin esa variable el pipeline queda verde y solo construye imágenes.
 
-name: CI
+name: CI/CD
 
 on:
   push:
     branches: [main, develop]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      provision:
+        description: "Provisionar/actualizar la infraestructura AWS"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
 
 jobs:
+
   tests:
     name: Tests - ${{ matrix.service }}
     runs-on: ubuntu-latest
     strategy:
-      # Que falle un servicio no detenga los demás: así ves todo el daño de una.
       fail-fast: false
       matrix:
         service:
@@ -35,10 +49,10 @@ jobs:
           - notification-service
           - api-gateway
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - name: Configurar Java 21 (con caché de Maven)
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
@@ -53,14 +67,184 @@ jobs:
           -Dsurefire.failIfNoSpecifiedTests=false
           test
 
+  lambda-test:
+    name: Tests - lambda-comprobante
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Compilar Lambda y probar el PDF
+        run: mvn -B -f lambda-comprobante/pom.xml package
+
   compose:
     name: Validar docker-compose
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-
-      # No existe el .env (está en .gitignore), se valida contra la plantilla:
-      # si un dia se agrega una variable al compose sin agregarla a
-      # .env.example, este paso falla.
+      - uses: actions/checkout@v4
       - name: docker compose config
         run: docker compose --env-file .env.example config --quiet
+
+  build-and-push:
+    name: Imagen - ${{ matrix.service }}
+    needs: [tests, lambda-test, compose]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - auth-service
+          - receta-service
+          - inventory-service
+          - dispensing-service
+          - notification-service
+          - api-gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Owner en minúsculas (GHCR exige tags en minúscula)
+        id: owner
+        run: echo "value=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login en GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build y push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.value }}/recetaya-${{ matrix.service }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ steps.owner.outputs.value }}/recetaya-${{ matrix.service }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  provision:
+    name: Provisionar AWS (manual)
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.provision == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Configurar credenciales AWS del Learner Lab
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Provisionar CloudFormation + Lambda
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          STACK_NAME: ${{ vars.STACK_NAME || 'recetaya-ep3' }}
+          PROJECT_NAME: ${{ vars.PROJECT_NAME || 'recetaya-ep3' }}
+          KEY_NAME: ${{ vars.KEY_NAME || 'recetaya-ep3' }}
+          SSH_CIDR: ${{ vars.SSH_CIDR || '0.0.0.0/0' }}
+        run: |
+          chmod +x infra/provision.sh
+          ./infra/provision.sh
+
+      - name: Guardar outputs del stack
+        uses: actions/upload-artifact@v4
+        with:
+          name: stack-outputs
+          path: infra/stack-outputs.json
+          if-no-files-found: warn
+
+  deploy:
+    name: Desplegar en Swarm
+    needs: build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      MANAGER_HOST: ${{ secrets.MANAGER_HOST }}
+      MANAGER_USER: ${{ secrets.MANAGER_USER }}
+      MANAGER_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Copiar stack y desplegar
+        env:
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          INTERNAL_API_KEY: ${{ secrets.INTERNAL_API_KEY }}
+          SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+          FRONTEND_ORIGINS: ${{ secrets.FRONTEND_ORIGINS }}
+        run: |
+          set -euo pipefail
+          USER_NAME="${MANAGER_USER:-ec2-user}"
+          OWNER="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          REMOTE="/home/${USER_NAME}/recetaya"
+
+          ssh-keyscan -H "$MANAGER_HOST" >> ~/.ssh/known_hosts
+          ssh "$USER_NAME@$MANAGER_HOST" "mkdir -p $REMOTE/swarm $REMOTE/infra"
+          scp swarm/docker-stack.yml "$USER_NAME@$MANAGER_HOST:$REMOTE/swarm/"
+          scp infra/postgres-init.sql "$USER_NAME@$MANAGER_HOST:$REMOTE/infra/"
+
+          {
+            echo "IMAGE_PREFIX=ghcr.io/${OWNER}"
+            echo "IMAGE_TAG=${GITHUB_SHA}"
+            echo "POSTGRES_USER=${POSTGRES_USER}"
+            echo "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}"
+            echo "JWT_SECRET=${JWT_SECRET}"
+            echo "INTERNAL_API_KEY=${INTERNAL_API_KEY}"
+            echo "SEED_PASSWORD=${SEED_PASSWORD}"
+            echo "FRONTEND_ORIGINS=${FRONTEND_ORIGINS}"
+          } > /tmp/swarm.env
+          scp /tmp/swarm.env "$USER_NAME@$MANAGER_HOST:$REMOTE/swarm/.env"
+
+          ssh "$USER_NAME@$MANAGER_HOST" \
+            "cd $REMOTE && set -a && . ./swarm/.env && set +a && docker stack deploy -c swarm/docker-stack.yml --with-registry-auth recetaya"
+
+  smoke:
+    name: Smoke test E2E
+    needs: deploy
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      MANAGER_HOST: ${{ secrets.MANAGER_HOST }}
+      SEED_PASSWORD: ${{ secrets.SEED_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Esperar healthcheck del gateway
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 40); do
+            if curl -fsS "http://$MANAGER_HOST:8080/actuator/health" | grep -q '"status":"UP"'; then
+              echo "Gateway UP"
+              exit 0
+            fi
+            echo "Intento $i/40..."
+            sleep 10
+          done
+          echo "El gateway no respondió" >&2
+          exit 1
+
+      - name: Flujo E2E (login, stock, receta, reserva, dispensación)
+        run: |
+          python3 scripts/e2e.py "http://$MANAGER_HOST:8080/api"

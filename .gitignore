@@ -5,3 +5,14 @@ target/
 .vscode/
 *.class
 .DS_Store
+
+# Secretos y artefactos de despliegue
+swarm/.env
+*.pem
+infra/stack-outputs.json
+infra/outputs.env
+lambda-comprobante/target/
+
+# Python
+__pycache__/
+*.pyc

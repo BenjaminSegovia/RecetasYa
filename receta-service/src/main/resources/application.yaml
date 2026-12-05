@@ -25,11 +25,13 @@ jwt:
 internal:
   api-key: ${INTERNAL_API_KEY}
 
+# En local se apunta a LocalStack; en AWS la variable queda vacía y el SDK
+# usa el endpoint real y el rol IAM de la instancia EC2.
 aws:
   sqs:
-    endpoint: ${AWS_SQS_ENDPOINT:http://localhost:4566}
-    region: us-east-1
-    queue-name: reserva-stock-queue
+    endpoint: ${AWS_SQS_ENDPOINT:}
+    region: ${AWS_SQS_REGION:us-east-1}
+    queue-name: ${AWS_SQS_QUEUE_NAME:reserva-stock-queue}
 
 # Actuator: /actuator/health expone el estado real del servicio (BD, disco, etc.).
 # Es lo que consulta el healthcheck del docker-compose para saber si está vivo.

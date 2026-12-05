@@ -1,0 +1,460 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  RecetaYA EP3 - Infraestructura cloud en AWS Academy Learner Lab:
+  VPC, 2 EC2 para Docker Swarm (manager + worker), 3 colas SQS con DLQ,
+  buckets S3 para frontend y comprobantes, y función Lambda Java 21 que
+  consume dispensacion-queue y genera PDFs.
+
+Parameters:
+
+  ProjectName:
+    Type: String
+    Default: recetaya-ep3
+    AllowedPattern: "^[a-z0-9-]{3,32}$"
+    Description: Prefijo de nombres de recursos.
+
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: recetaya-ep3
+    Description: Key pair para entrar por SSH al manager y al worker.
+
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t3.medium, t3.large, t3.small]
+    Description: t3.medium alcanza para la demo; t3.large si se necesita más RAM.
+
+  SshCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR permitido para SSH (22) y Mailpit (8025). Restringirlo a la IP propia en producción.
+
+  InstanceProfileName:
+    Type: String
+    Default: LabInstanceProfile
+    Description: Instance profile existente. En Learner Lab es LabInstanceProfile.
+
+  LabRoleName:
+    Type: String
+    Default: LabRole
+    Description: Rol existente que usará Lambda. En Learner Lab es LabRole.
+
+  LambdaCodeBucket:
+    Type: String
+    Description: Bucket donde infra/provision.sh sube el JAR de la Lambda.
+
+  LambdaCodeKey:
+    Type: String
+    Default: lambda/comprobante.jar
+    Description: Key del JAR dentro del bucket de artefactos.
+
+  AmazonLinuxAmi:
+    Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>"
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI Amazon Linux 2023 resuelta por SSM.
+
+Resources:
+
+  # -------------------------------------------------------------------------
+  # Red: VPC propia con dos subredes públicas en AZ distintas.
+  # -------------------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-vpc"
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-igw"
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.20.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-public-1"
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: 10.20.2.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-public-2"
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-public-rt"
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  # -------------------------------------------------------------------------
+  # Security Group: 8080 público; SSH y Mailpit restringidos; puertos de
+  # Swarm solo entre los nodos del clúster (referencia al propio SG).
+  # -------------------------------------------------------------------------
+  SwarmSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: RecetaYA EP3 - Swarm manager y worker
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SshCidr
+          Description: SSH para administrar el clúster
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+          Description: API Gateway publico
+        - IpProtocol: tcp
+          FromPort: 8025
+          ToPort: 8025
+          CidrIp: !Ref SshCidr
+          Description: Mailpit UI (demo)
+        # Puertos internos de Swarm: solo tráfico dentro de la VPC.
+        - IpProtocol: tcp
+          FromPort: 2377
+          ToPort: 2377
+          CidrIp: 10.20.0.0/16
+          Description: Swarm management
+        - IpProtocol: tcp
+          FromPort: 7946
+          ToPort: 7946
+          CidrIp: 10.20.0.0/16
+          Description: Swarm gossip TCP
+        - IpProtocol: udp
+          FromPort: 7946
+          ToPort: 7946
+          CidrIp: 10.20.0.0/16
+          Description: Swarm gossip UDP
+        - IpProtocol: udp
+          FromPort: 4789
+          ToPort: 4789
+          CidrIp: 10.20.0.0/16
+          Description: Swarm overlay VXLAN
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: Salida a Internet (paquetes, GHCR, AWS)
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-swarm-sg"
+
+  # -------------------------------------------------------------------------
+  # EC2: manager y worker con Docker instalado por UserData.
+  # -------------------------------------------------------------------------
+  Manager:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - PublicSubnet1RouteTableAssociation
+      - InternetGatewayAttachment
+    Properties:
+      ImageId: !Ref AmazonLinuxAmi
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref InstanceProfileName
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroupIds:
+        - !Ref SwarmSecurityGroup
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf update -y
+          dnf install -y docker git
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          mkdir -p /usr/libexec/docker/cli-plugins
+          curl -fsSL https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64 \
+            -o /usr/libexec/docker/cli-plugins/docker-compose
+          chmod +x /usr/libexec/docker/cli-plugins/docker-compose
+          echo "vm.max_map_count=262144" > /etc/sysctl.d/99-swarm.conf
+          sysctl --system
+          docker --version
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-manager"
+        - Key: Role
+          Value: swarm-manager
+
+  Worker:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - PublicSubnet2RouteTableAssociation
+      - InternetGatewayAttachment
+    Properties:
+      ImageId: !Ref AmazonLinuxAmi
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref InstanceProfileName
+      SubnetId: !Ref PublicSubnet2
+      SecurityGroupIds:
+        - !Ref SwarmSecurityGroup
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf update -y
+          dnf install -y docker git
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          mkdir -p /usr/libexec/docker/cli-plugins
+          curl -fsSL https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64 \
+            -o /usr/libexec/docker/cli-plugins/docker-compose
+          chmod +x /usr/libexec/docker/cli-plugins/docker-compose
+          echo "vm.max_map_count=262144" > /etc/sysctl.d/99-swarm.conf
+          sysctl --system
+          docker --version
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-worker"
+        - Key: Role
+          Value: swarm-worker
+
+  # -------------------------------------------------------------------------
+  # SQS: tres colas funcionales + una DLQ por cola.
+  # -------------------------------------------------------------------------
+  ReservaStockDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: reserva-stock-queue-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  ReservaStockQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: reserva-stock-queue
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ReservaStockDlq.Arn
+        maxReceiveCount: 3
+
+  NotificacionDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: notificacion-queue-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  NotificacionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: notificacion-queue
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt NotificacionDlq.Arn
+        maxReceiveCount: 3
+
+  DispensacionDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: dispensacion-queue-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  DispensacionQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: dispensacion-queue
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt DispensacionDlq.Arn
+        maxReceiveCount: 3
+
+  # -------------------------------------------------------------------------
+  # S3: frontend estático público y comprobantes privados.
+  # -------------------------------------------------------------------------
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-frontend-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-frontend"
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: PublicReadForWebsite
+            Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "arn:aws:s3:::${FrontendBucket}/*"
+
+  ComprobantesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-comprobantes-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-comprobantes"
+
+  # -------------------------------------------------------------------------
+  # Lambda: Java 21, disparada por dispensacion-queue.
+  # Usa LabRole (Learner Lab no permite crear roles IAM).
+  # -------------------------------------------------------------------------
+  ComprobanteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-comprobante"
+      RetentionInDays: 7
+
+  ComprobanteFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ComprobanteLogGroup
+    Properties:
+      FunctionName: !Sub "${ProjectName}-comprobante"
+      Description: Genera el comprobante PDF de una dispensacion y lo guarda en S3
+      Runtime: java21
+      Handler: cl.duoc.lambda.ComprobanteHandler
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}"
+      MemorySize: 512
+      Timeout: 30
+      Environment:
+        Variables:
+          COMPROBANTES_BUCKET: !Ref ComprobantesBucket
+          JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=80.0"
+      Code:
+        S3Bucket: !Ref LambdaCodeBucket
+        S3Key: !Ref LambdaCodeKey
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-comprobante"
+
+  ComprobantePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ComprobanteFunction
+      Principal: sqs.amazonaws.com
+      SourceArn: !GetAtt DispensacionQueue.Arn
+
+  ComprobanteEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    DependsOn: ComprobantePermission
+    Properties:
+      EventSourceArn: !GetAtt DispensacionQueue.Arn
+      FunctionName: !Ref ComprobanteFunction
+      BatchSize: 1
+      Enabled: true
+
+Outputs:
+
+  ManagerPublicIp:
+    Description: IP pública del manager (SSH y API Gateway)
+    Value: !GetAtt Manager.PublicIp
+
+  WorkerPublicIp:
+    Description: IP pública del worker
+    Value: !GetAtt Worker.PublicIp
+
+  ManagerPrivateIp:
+    Description: IP privada del manager (para unir el worker)
+    Value: !GetAtt Manager.PrivateIp
+
+  WorkerPrivateIp:
+    Description: IP privada del worker
+    Value: !GetAtt Worker.PrivateIp
+
+  GatewayUrl:
+    Description: URL pública del API Gateway
+    Value: !Sub "http://${Manager.PublicIp}:8080"
+
+  FrontendUrl:
+    Description: URL del frontend estático en S3
+    Value: !GetAtt FrontendBucket.WebsiteURL
+
+  ReservaStockQueueUrl:
+    Value: !Ref ReservaStockQueue
+
+  NotificacionQueueUrl:
+    Value: !Ref NotificacionQueue
+
+  DispensacionQueueUrl:
+    Value: !Ref DispensacionQueue
+
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+
+  ComprobantesBucketName:
+    Value: !Ref ComprobantesBucket
+
+  LambdaFunctionName:
+    Value: !Ref ComprobanteFunction
+
+  SshManager:
+    Description: Comando para entrar al manager
+    Value: !Sub "ssh -i ~/.ssh/${KeyName}.pem ec2-user@${Manager.PublicIp}"
